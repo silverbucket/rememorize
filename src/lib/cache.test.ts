@@ -1,7 +1,7 @@
 import Flashcards from "remotestorage-module-flashcards";
 import RemoteStorage from "remotestoragejs";
 import { beforeEach, describe, expect, it } from "vitest";
-import { countListed, readCards } from "./cache";
+import { countListed, folderListing, readCards } from "./cache";
 import type { RSWithModules } from "./rs";
 
 let rs: RSWithModules;
@@ -114,6 +114,13 @@ describe("readCards", () => {
         // The one still to arrive counts towards the total.
         expect(listed).toBe(4);
         expect(await countListed(rs)).toBe(4);
+    });
+
+    it("tells cards that are here from ones still to arrive", async () => {
+        await rs.flashcards.store({ frontText: "pivo", backText: "beer", group: "Food & drink" });
+        await arrivePartly();
+        expect(await folderListing(rs, big)).toEqual({ ids: ["c1", "c2", "c3"], pending: ["c3"] });
+        expect(await folderListing(rs, "missing")).toEqual({ ids: [], pending: [] });
     });
 
     it("is empty before there is anything", async () => {

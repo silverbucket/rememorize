@@ -53,6 +53,17 @@ function bodyOf(node: Node | undefined): unknown {
     }
 }
 
+/**
+ * A listed card can be deleted or moved: its contents are here, or this
+ * device already deleted it. One that is only listed would be fetched again
+ * after a delete, which brings it back.
+ */
+function present(node: Node | undefined): boolean {
+    if (!node) return false;
+    if (node.local?.body === false) return true;
+    return bodyOf(node) !== undefined;
+}
+
 /** The path of every card the cache knows of, whether it has arrived or is still to be fetched. */
 async function groupPaths(store: NodeStore): Promise<string[]> {
     const root = (await store.getNodes([ROOT]))[ROOT];
@@ -105,4 +116,22 @@ export async function readCards(
         cards.set(key, { ...card, group: key.slice(0, key.indexOf("/")) });
     }
     return { cards, listed: paths.length, names };
+}
+
+/**
+ * Every card id a group's folder lists, and which of those are not here yet.
+ *
+ * A group deleted or merged before the missing ones arrive loses the cards
+ * already here (that delete is pushed) and then downloads the rest again.
+ */
+export async function folderListing(rs: RSWithModules, folder: string): Promise<{ ids: string[]; pending: string[] }> {
+    const store = storeOf(rs);
+    const folderPath = `${ROOT}${folder}/`;
+    const node = (await store.getNodes([folderPath]))[folderPath];
+    const ids = itemsIn(node).filter((name) => !name.endsWith("/"));
+    if (ids.length === 0) return { ids, pending: [] };
+    const paths = ids.map((id) => folderPath + id);
+    const nodes = await store.getNodes(paths);
+    const pending = ids.filter((id) => !present(nodes[folderPath + id]));
+    return { ids, pending };
 }
