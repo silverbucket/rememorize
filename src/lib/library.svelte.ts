@@ -20,7 +20,7 @@ import {
     SETTINGS_PATH,
     type Settings,
 } from "remotestorage-module-flashcards";
-import { countListed, GROUP_METADATA, groupNameOf, readCards } from "./cache";
+import { countListed, folderListing, GROUP_METADATA, groupNameOf, readCards } from "./cache";
 import { defaultQuietFrom } from "./reminders";
 import type { RSWithModules } from "./rs";
 import { dueItems, type Grade, isNew, type ReviewItem, rate, startedBefore, startedOn, stateOf } from "./scheduler";
@@ -655,6 +655,8 @@ export class Library {
         if (folder === undefined) return;
         if (this.cardsIn(to).length > 0) {
             if (!allowMerge) throw new Error(`"${to}" now exists. Choose whether to merge the groups.`);
+            // Cards still downloading would stay behind and come back as their own group.
+            await this.#requireArrived(folder, from);
             await this.moveCards(this.cardsIn(from), to);
             await this.#removeGroupName(folder);
             if (Object.hasOwn(this.groupDirections, from)) {
@@ -697,9 +699,16 @@ export class Library {
         this.#showArrived();
         const folder = this.#groupPaths.folders.get(group);
         if (folder === undefined) return;
-        await this.#rs.flashcards.removeGroup(folder);
+        // A card listed by the server but not fetched yet is hidden from the
+        // folder listing. Deleting the rest would push those deletes, then the
+        // missing cards would download and the group would come back without
+        // the ones already here.
+        const ids = await this.#requireArrived(folder, group);
+        for (const id of ids) await this.#rs.flashcards.remove(folder, id);
         this.#showArrived();
-        this.#changeCards(this.cardsIn(group).map((card) => [keyOf(folder, card["@id"]), undefined]));
+        const gone = new Set(ids);
+        for (const card of this.cardsIn(group)) gone.add(card["@id"]);
+        this.#changeCards([...gone].map((id) => [keyOf(folder, id), undefined]));
         await this.#removeGroupName(folder);
         if (this.groupDirections[group] !== undefined) {
             await this.#changeGroupDirections({ [group]: undefined }).catch(() => {});
@@ -883,6 +892,20 @@ export class Library {
             this.#changedWhileLoading?.set(key, card);
         }
         this.#cards = next;
+    }
+
+    /**
+     * Refuse while `folder` still lists cards that haven't arrived. Returns
+     * the ids that are here (and any already deleted here).
+     */
+    async #requireArrived(folder: string, name: string): Promise<string[]> {
+        const { ids, pending } = await folderListing(this.#rs, folder);
+        if (pending.length > 0) {
+            const waiting =
+                pending.length === 1 ? "1 card hasn't arrived yet" : `${pending.length} cards haven't arrived yet`;
+            throw new Error(`"${name}" is still syncing, so this has to wait. ${waiting}.`);
+        }
+        return ids;
     }
 
     /** Count the cards the storage lists, as far as the cache knows. */

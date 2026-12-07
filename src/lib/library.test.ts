@@ -1,6 +1,7 @@
 import Flashcards from "remotestorage-module-flashcards";
 import RemoteStorage from "remotestoragejs";
 import { beforeEach, describe, expect, it } from "vitest";
+import { readCards } from "./cache";
 import { Library } from "./library.svelte";
 import type { RSWithModules } from "./rs";
 
@@ -774,6 +775,65 @@ describe("Library", () => {
         emit("sync-done");
         expect(reopened.cardsIn(czech)).toHaveLength(3);
         expect(reopened.toSync).toBe(0);
+    });
+
+    it("doesn't delete or merge a group while some of its cards haven't arrived", async () => {
+        await rs.flashcards.store({ frontText: "pivo", backText: "beer", group: "Food & drink" });
+        const body = (id: string) =>
+            JSON.stringify({ "@id": id, "@type": "flashcard", frontText: id, backText: id, group: czech });
+        // The folder lists three cards; only two have been fetched. This is the cache partway through a sync.
+        await (rs.local as unknown as { setNodes(n: Record<string, unknown>): Promise<void> }).setNodes({
+            "/flashcards/": {
+                path: "/flashcards/",
+                common: { itemsMap: { "Food & drink/": true, [`${czech}/`]: true } },
+            },
+            [`/flashcards/${czech}/`]: {
+                path: `/flashcards/${czech}/`,
+                common: { itemsMap: { c1: true, c2: true, c3: true } },
+            },
+            [`/flashcards/${czech}/c1`]: {
+                path: `/flashcards/${czech}/c1`,
+                common: { revision: "r1", body: body("c1"), contentType: "application/json" },
+            },
+            [`/flashcards/${czech}/c2`]: {
+                path: `/flashcards/${czech}/c2`,
+                common: { revision: "r2", body: body("c2"), contentType: "application/json" },
+            },
+            [`/flashcards/${czech}/c3`]: { path: `/flashcards/${czech}/c3`, common: {}, remote: { revision: "r3" } },
+        });
+        const reopened = new Library(rs);
+        await reopened.load();
+        await expect(reopened.removeGroup(czech)).rejects.toThrow(/still syncing/);
+        // Nothing was deleted: the cards already here are still stored.
+        expect(
+            reopened
+                .cardsIn(czech)
+                .map((c) => c["@id"])
+                .sort(),
+        ).toEqual(["c1", "c2"]);
+        const stored = await readCards(rs);
+        expect([...stored.cards.keys()].filter((key) => key.startsWith(`${czech}/`)).sort()).toEqual([
+            `${czech}/c1`,
+            `${czech}/c2`,
+        ]);
+
+        await reopened.save({ frontText: "ahoj", backText: "hi", group: "Other" });
+        await expect(reopened.renameGroup(czech, "Other")).rejects.toThrow(/still syncing/);
+        expect(reopened.cardsIn(czech)).toHaveLength(2);
+        expect(reopened.cardsIn("Other").map((c) => c.frontText)).toEqual(["ahoj"]);
+
+        // A rename doesn't move cards, so the one still downloading stays with them.
+        await reopened.renameGroup(czech, "Czech words");
+        expect(
+            reopened
+                .cardsIn("Czech words")
+                .map((c) => c["@id"])
+                .sort(),
+        ).toEqual(["c1", "c2"]);
+        expect([...(await readCards(rs)).cards.keys()].filter((key) => key.startsWith(`${czech}/`)).sort()).toEqual([
+            `${czech}/c1`,
+            `${czech}/c2`,
+        ]);
     });
 
     it("shows cards that arrive during a sync a few at a time, and all of them when it's done", async () => {
