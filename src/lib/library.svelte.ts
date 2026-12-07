@@ -657,6 +657,7 @@ export class Library {
             if (!allowMerge) throw new Error(`"${to}" now exists. Choose whether to merge the groups.`);
             // Cards still downloading would stay behind and come back as their own group.
             await this.#requireArrived(folder, from);
+            this.#showArrived();
             await this.moveCards(this.cardsIn(from), to);
             await this.#removeGroupName(folder);
             if (Object.hasOwn(this.groupDirections, from)) {

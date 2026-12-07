@@ -834,6 +834,25 @@ describe("Library", () => {
             `${czech}/c1`,
             `${czech}/c2`,
         ]);
+
+        // The last one arrives while the merge checks: it moves with the others.
+        await (rs.local as unknown as { setNodes(n: Record<string, unknown>): Promise<void> }).setNodes({
+            [`/flashcards/${czech}/c3`]: {
+                path: `/flashcards/${czech}/c3`,
+                common: { revision: "r3", body: body("c3"), contentType: "application/json" },
+            },
+        });
+        emit("sync-started");
+        const merging = reopened.renameGroup("Czech words", "Other");
+        arrive(czech, "c3", "c3");
+        await merging;
+        expect(reopened.cardsIn("Czech words")).toHaveLength(0);
+        expect(
+            reopened
+                .cardsIn("Other")
+                .map((c) => c.frontText)
+                .sort(),
+        ).toEqual(["ahoj", "c1", "c2", "c3"]);
     });
 
     it("shows cards that arrive during a sync a few at a time, and all of them when it's done", async () => {
