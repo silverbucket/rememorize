@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from "svelte";
     import { fromNow, plural } from "../lib/format";
     import { href } from "../lib/router.svelte";
     import { isNew, nextDue } from "../lib/scheduler";
@@ -7,6 +8,12 @@
     import { viewCounts } from "../lib/views";
     import Icon from "./Icon.svelte";
     import Logo from "./Logo.svelte";
+
+    let loadTimedOut = $state(false);
+    onMount(() => {
+        const timeout = setTimeout(() => (loadTimedOut = true), 15_000);
+        return () => clearTimeout(timeout);
+    });
 
     /** Everything due today, however many reviews it takes. */
     const today = $derived(library.todayIn(library.cards));
@@ -78,7 +85,12 @@
 {/if}
 
 {#if !library.loaded}
-    <p class="muted">Loading…</p>
+    {#if loadTimedOut}
+        <p class="error" role="alert">Your cards are taking too long to load.</p>
+        <button class="btn" type="button" onclick={() => window.location.reload()}>Reload cards</button>
+    {:else}
+        <p class="muted" role="status">Loading…</p>
+    {/if}
 {:else if library.groups.length === 0}
     <div class="panel empty">
         <div class="deck" aria-hidden="true"><span></span><span></span><span><Logo size={30} /></span></div>

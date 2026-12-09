@@ -12,6 +12,45 @@ test("empty state", async ({ page }) => {
     await expect(page.getByRole("link", { name: /Saved locally/ })).toBeVisible();
 });
 
+for (const recovery of ["reload", "finish loading"]) {
+    test(`saved cards can be reviewed after stalled startup: ${recovery}`, async ({ page }) => {
+        await addCard(page, { front: "pivo", back: "beer", group: "Czech" });
+        await page.addInitScript((allowReload) => {
+            const open = IDBFactory.prototype.open;
+            IDBFactory.prototype.open = function (name, version) {
+                const request = open.call(this, name, version);
+                if (name === "rs-check" && (!allowReload || !sessionStorage.getItem("test:stalled-storage"))) {
+                    if (allowReload) sessionStorage.setItem("test:stalled-storage", "1");
+                    const resumed = new Promise<void>((resolve) => {
+                        window.addEventListener("test:storage-ready", () => resolve(), { once: true });
+                    });
+                    request.addEventListener("success", (event) => {
+                        // Hold the availability check until storage recovers or the page reloads.
+                        event.stopImmediatePropagation();
+                        void resumed.then(() => request.onsuccess?.call(request, event));
+                    });
+                }
+                return request;
+            };
+        }, recovery === "reload");
+        await page.clock.install();
+        await page.goto("/");
+        await expect(page.getByText("Loading…")).toBeVisible();
+        await page.clock.fastForward(15_000);
+        await expect(page.getByRole("alert")).toHaveText("Your cards are taking too long to load.");
+        await expect(page.getByText("Loading…")).toHaveCount(0);
+        const reload = page.getByRole("button", { name: "Reload cards" });
+        if (recovery === "reload") {
+            await reload.click();
+        } else {
+            await page.evaluate(() => window.dispatchEvent(new Event("test:storage-ready")));
+        }
+        await expect(reload).toHaveCount(0);
+        await page.getByRole("region", { name: "Today" }).getByRole("link", { name: "Review Czech" }).click();
+        await expect(page.getByText("pivo", { exact: true })).toBeVisible();
+    });
+}
+
 test("add cards, edit, move between groups, delete", async ({ page }) => {
     acceptDialogs(page);
     await page.goto("/#/new?group=Czech food");
