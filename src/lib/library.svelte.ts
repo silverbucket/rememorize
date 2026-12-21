@@ -679,9 +679,13 @@ export class Library {
         this.#showArrived();
         const moving = cards.filter((c) => c.group !== to);
         // A card is stored under its id, so one with the same id in the other group would be overwritten.
+        // Cards still downloading are not in memory yet, but their ids are already in the folder listing.
+        const destFolder = this.#groupPaths.folders.get(to);
+        const pending =
+            destFolder === undefined ? new Set<string>() : new Set((await folderListing(this.#rs, destFolder)).pending);
         const seen = new Set<string>();
         for (const card of moving) {
-            if (this.find(to, card["@id"]) || seen.has(card["@id"])) {
+            if (this.find(to, card["@id"]) || pending.has(card["@id"]) || seen.has(card["@id"])) {
                 throw new Error(`"${to}" already has a card with the same id as "${card.frontText}".`);
             }
             seen.add(card["@id"]);
