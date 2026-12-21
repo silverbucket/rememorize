@@ -381,6 +381,44 @@ describe("Library", () => {
         ]);
     });
 
+    it("doesn't merge or move onto a card with the same id that hasn't arrived yet", async () => {
+        const source = await library.save({
+            "@id": "same",
+            frontText: "from-source",
+            backText: "from-source",
+            group: "Source",
+        });
+        await library.save({ frontText: "kept", backText: "kept", group: "Target" });
+        const dest = await library.save({
+            "@id": "same",
+            frontText: "from-dest",
+            backText: "from-dest",
+            group: "Target",
+        });
+        const destFolder = library.cardKey(dest).slice(0, library.cardKey(dest).indexOf("/"));
+        const sourceFolder = library.cardKey(source).slice(0, library.cardKey(source).indexOf("/"));
+        // The destination folder already lists the colliding card; its body is still on the way.
+        await (rs.local as unknown as { setNodes(n: Record<string, unknown>): Promise<void> }).setNodes({
+            [`/flashcards/${destFolder}/same`]: {
+                path: `/flashcards/${destFolder}/same`,
+                common: {},
+                remote: { revision: "pending" },
+            },
+        });
+        const reopened = new Library(rs);
+        await reopened.load();
+        expect(reopened.find("Target", "same")).toBeUndefined();
+        expect(reopened.cardsIn("Target").map((c) => c.frontText)).toEqual(["kept"]);
+
+        await expect(reopened.renameGroup("Source", "Target")).rejects.toThrow(/same id/);
+        await expect(reopened.moveCards(reopened.cardsIn("Source"), "Target")).rejects.toThrow(/same id/);
+        expect(reopened.cardsIn("Source").map((c) => c.frontText)).toEqual(["from-source"]);
+        expect(reopened.cardsIn("Target").map((c) => c.frontText)).toEqual(["kept"]);
+        const stored = await readCards(rs);
+        expect(stored.cards.get(`${sourceFolder}/same`)?.frontText).toBe("from-source");
+        expect(stored.cards.has(`${destFolder}/same`)).toBe(false);
+    });
+
     it("studies new cards in the settings' direction unless their group has its own", async () => {
         expect(library.directionFor("Czech")).toBe("forward");
         await library.setDirection("both");
