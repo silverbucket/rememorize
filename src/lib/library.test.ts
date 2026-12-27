@@ -1,6 +1,6 @@
 import Flashcards from "remotestorage-module-flashcards";
 import RemoteStorage from "remotestoragejs";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readCards } from "./cache";
 import { Library } from "./library.svelte";
 import type { RSWithModules } from "./rs";
@@ -323,6 +323,26 @@ describe("Library", () => {
         await library.removeGroup("Czech");
         await expect(library.undoReview(original)).rejects.toThrow(/deleted/);
         expect(library.find("nouns", replacement["@id"])?.review?.reps).toBe(1);
+    });
+
+    it("keeps a card saved while its group is being removed, including after reload", async () => {
+        await library.save({ frontText: "old", backText: "old", group: "words" });
+        await library.setGroupDirection("words", "reverse");
+        const remove = rs.flashcards.remove.bind(rs.flashcards);
+        vi.spyOn(rs.flashcards, "remove").mockImplementationOnce(async (folder, id) => {
+            await library.save({ frontText: "new", backText: "new", group: "words" });
+            return remove(folder, id);
+        });
+
+        await library.removeGroup("words");
+
+        const check = () => {
+            expect(library.cardsIn("words").map((card) => card.frontText)).toEqual(["new"]);
+            expect(library.directionFor("words")).toBe("reverse");
+        };
+        check();
+        await library.load();
+        check();
     });
 
     it("can rename a group to the name of a deleted group", async () => {

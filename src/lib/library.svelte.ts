@@ -711,9 +711,10 @@ export class Library {
         const ids = await this.#requireArrived(folder, group);
         for (const id of ids) await this.#rs.flashcards.remove(folder, id);
         this.#showArrived();
-        const gone = new Set(ids);
-        for (const card of this.cardsIn(group)) gone.add(card["@id"]);
-        this.#changeCards([...gone].map((id) => [keyOf(folder, id), undefined]));
+        // A card saved since the listing was never removed from storage.
+        // Keep it visible along with the group's name and study direction.
+        this.#changeCards(ids.map((id) => [keyOf(folder, id), undefined]));
+        if (this.cardsIn(group).length > 0) return;
         await this.#removeGroupName(folder);
         if (this.groupDirections[group] !== undefined) {
             await this.#changeGroupDirections({ [group]: undefined }).catch(() => {});
