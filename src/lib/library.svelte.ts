@@ -689,18 +689,29 @@ export class Library {
         this.#showArrived();
         const moving = cards.filter((c) => c.group !== to);
         // A card is stored under its id, so one with the same id in the other group would be overwritten.
-        // Cards still downloading are not in memory yet, but their ids are already in the folder listing.
-        const destFolder = this.#groupPaths.folders.get(to);
-        const pending =
-            destFolder === undefined ? new Set<string>() : new Set((await folderListing(this.#rs, destFolder)).pending);
+        // Cards still downloading, and cards that arrived but aren't shown yet, are missing from
+        // memory, but their ids are already in the folder listing.
+        const destOccupied = async (): Promise<Set<string>> => {
+            this.#showArrived();
+            const destFolder = this.#groupPaths.folders.get(to);
+            if (destFolder === undefined) return new Set();
+            return new Set((await folderListing(this.#rs, destFolder)).ids);
+        };
+        const refuse = (card: Flashcard) => {
+            throw new Error(`"${to}" already has a card with the same id as "${card.frontText}".`);
+        };
+        let occupied = await destOccupied();
         const seen = new Set<string>();
         for (const card of moving) {
-            if (this.find(to, card["@id"]) || pending.has(card["@id"]) || seen.has(card["@id"])) {
-                throw new Error(`"${to}" already has a card with the same id as "${card.frontText}".`);
-            }
+            if (this.find(to, card["@id"]) || occupied.has(card["@id"]) || seen.has(card["@id"])) refuse(card);
             seen.add(card["@id"]);
         }
-        for (const card of moving) await this.save({ ...card, group: to }, card.group);
+        for (const card of moving) {
+            // A colliding card can finish downloading while earlier cards in this batch are saved.
+            occupied = await destOccupied();
+            if (this.find(to, card["@id"]) || occupied.has(card["@id"])) refuse(card);
+            await this.save({ ...card, group: to }, card.group);
+        }
     }
 
     async remove(card: Flashcard): Promise<void> {
