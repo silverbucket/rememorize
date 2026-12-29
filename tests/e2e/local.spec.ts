@@ -363,7 +363,8 @@ test("review session schedules cards", async ({ page }) => {
 });
 
 test("a card answered Again comes back before the review ends, and one answered Hard doesn't", async ({ page }) => {
-    await page.clock.install();
+    // Start at local noon so the next learning step is always due later today.
+    await page.clock.install({ time: new Date(2026, 0, 15, 12) });
     await addCard(page, { front: "pes", back: "dog", group: "Animals" });
     await addCard(page, { front: "kočka", back: "cat", group: "Animals" });
     await page.goto("/#/review");
