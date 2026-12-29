@@ -459,6 +459,16 @@ export class Library {
         return this.#displayCard(card);
     }
 
+    /** Give an existing card the hints and extra chosen when importing an Anki deck again. */
+    async refreshNotes(input: FlashcardInput, group: string): Promise<void> {
+        // A review or deletion may have arrived since the import was planned.
+        this.#showArrived();
+        const current = input["@id"] ? this.find(group, input["@id"]) : undefined;
+        if (!current) return;
+        const { hint, backHint, extra } = input;
+        await this.save({ ...current, hint, backHint, extra }, group);
+    }
+
     #createGroup(name: string): Promise<string> {
         if (name === SETTINGS_PATH || name === LOG_FOLDER) {
             throw new Error(`"${name}" can't be used as a group name.`);

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readCards } from "./cache";
 import { Library } from "./library.svelte";
 import type { RSWithModules } from "./rs";
+import { rate } from "./scheduler";
 
 let rs: RSWithModules;
 let library: Library;
@@ -766,12 +767,14 @@ describe("Library", () => {
 
     // Group names are whatever people type, spaces and all.
     const czech = "A Frequency Dictionary of Czech";
-    const arrive = (group: string, id: string, frontText: string) =>
+    const syncCard = (group: string, id: string, newValue: unknown) =>
         (rs as unknown as { _dispatchEvent(n: string, e: unknown): void })._dispatchEvent("change", {
             origin: "remote",
             path: `/flashcards/${group}/${id}`,
-            newValue: { "@id": id, "@type": "flashcard", frontText, backText: frontText, group },
+            newValue,
         });
+    const arrive = (group: string, id: string, frontText: string) =>
+        syncCard(group, id, { "@id": id, "@type": "flashcard", frontText, backText: frontText, group });
     const emit = (name: string) => (rs as unknown as { _emit(n: string): void })._emit(name);
 
     it("keeps a card that arrives by sync while the cache is being read", async () => {
@@ -940,6 +943,39 @@ describe("Library", () => {
         ).toEqual(["r1", "r2"]);
         expect(library.cardsIn(czech)).toHaveLength(0);
         emit("sync-done");
+    });
+
+    it("keeps a review that arrived just before the first card of an Anki deck is refreshed", async () => {
+        const card = await rs.flashcards.store({ "@id": "r1", frontText: "voda", backText: "water", group: czech });
+        await library.load();
+        const reviewed = await rs.flashcards.store(rate({ ...card, direction: "both" }, 4));
+        emit("sync-started");
+        syncCard(czech, "r1", reviewed);
+        expect(library.find(czech, "r1")?.review).toBeUndefined();
+        await library.refreshNotes({ ...card, hint: "noun", backHint: "drink", extra: "H₂O" }, czech);
+        emit("sync-done");
+        await library.load();
+        expect(library.find(czech, "r1")).toMatchObject({
+            review: reviewed.review,
+            direction: "both",
+            hint: "noun",
+            backHint: "drink",
+            extra: "H₂O",
+        });
+    });
+
+    it("doesn't bring back a card deleted by sync just before an Anki refresh", async () => {
+        const card = await rs.flashcards.store({ "@id": "r1", frontText: "voda", backText: "water", group: czech });
+        await library.load();
+        await rs.flashcards.remove(czech, "r1");
+        emit("sync-started");
+        syncCard(czech, "r1", undefined);
+        expect(library.find(czech, "r1")).toBeDefined();
+        await library.refreshNotes({ ...card, hint: "noun" }, czech);
+        emit("sync-done");
+        expect(library.find(czech, "r1")).toBeUndefined();
+        await library.load();
+        expect(library.find(czech, "r1")).toBeUndefined();
     });
 
     it("keeps a change made here over one that arrived by sync just before it", async () => {

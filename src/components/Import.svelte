@@ -200,10 +200,7 @@ import {
             }
             for (const { card, previousGroup } of job.plan.update) {
                 if (job.refresh) {
-                    // Thousands of cards take a while: each is saved as it is by then, so a review made meanwhile is kept.
-                    const current = card["@id"] ? library.find(previousGroup, card["@id"]) : undefined;
-                    const { hint, backHint, extra } = card;
-                    if (current) await library.save({ ...current, hint, backHint, extra }, previousGroup);
+                    await library.refreshNotes(card, previousGroup);
                 } else {
                     await library.save(card, previousGroup);
                 }
