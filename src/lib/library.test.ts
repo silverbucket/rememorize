@@ -511,6 +511,26 @@ describe("Library", () => {
         expect(stored.cards.get(`${destFolder}/same`)?.frontText).toBe("from-dest");
     });
 
+    it("stops before overwriting an id listed while the first card was moving", async () => {
+        const first = await library.save({ frontText: "one", backText: "1", group: "Source" });
+        const second = await library.save({ "@id": "two", frontText: "two", backText: "2", group: "Source" });
+        const kept = await library.save({ frontText: "zero", backText: "0", group: "Target" });
+        const [folder] = library.cardKey(kept).split("/");
+        const store = rs.flashcards.store.bind(rs.flashcards);
+        vi.spyOn(rs.flashcards, "store").mockImplementationOnce(async (input, options) => {
+            const moved = await store(input, options);
+            // The cache knows the new id before the library receives a change event.
+            await store({ "@id": "two", frontText: "deux", backText: "2", group: folder });
+            return moved;
+        });
+
+        await expect(library.moveCards([first, second], "Target")).rejects.toThrow(/same id/);
+        await library.load();
+        expect(library.find("Target", first["@id"])?.frontText).toBe("one");
+        expect(library.find("Source", "two")?.frontText).toBe("two");
+        expect(library.find("Target", "two")?.frontText).toBe("deux");
+    });
+
     it("studies new cards in the settings' direction unless their group has its own", async () => {
         expect(library.directionFor("Czech")).toBe("forward");
         await library.setDirection("both");

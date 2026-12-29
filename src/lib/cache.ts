@@ -118,6 +118,13 @@ export async function readCards(
     return { cards, listed: paths.length, names };
 }
 
+/** All occupied ids, including downloads, without reading each card's contents. */
+export async function listedCardIds(rs: RSWithModules, folder: string): Promise<string[]> {
+    const path = `${ROOT}${folder}/`;
+    const node = (await storeOf(rs).getNodes([path]))[path];
+    return itemsIn(node).filter((name) => !name.endsWith("/"));
+}
+
 /**
  * Every card id a group's folder lists, and which of those are not here yet.
  *
@@ -127,8 +134,7 @@ export async function readCards(
 export async function folderListing(rs: RSWithModules, folder: string): Promise<{ ids: string[]; pending: string[] }> {
     const store = storeOf(rs);
     const folderPath = `${ROOT}${folder}/`;
-    const node = (await store.getNodes([folderPath]))[folderPath];
-    const ids = itemsIn(node).filter((name) => !name.endsWith("/"));
+    const ids = await listedCardIds(rs, folder);
     if (ids.length === 0) return { ids, pending: [] };
     const paths = ids.map((id) => folderPath + id);
     const nodes = await store.getNodes(paths);
