@@ -53,15 +53,14 @@ function bodyOf(node: Node | undefined): unknown {
     }
 }
 
-/**
- * A listed card can be deleted or moved: its contents are here, or this
- * device already deleted it. One that is only listed would be fetched again
- * after a delete, which brings it back.
- */
+/** Even an empty or malformed JSON document has arrived. Only reads need to parse it. */
+function hasBody(version: Version | undefined): boolean {
+    return !!version?.contentType && (version.body === "" || !!version.body);
+}
+
+/** A card only listed, not yet fetched or deleted here, would come back after a delete. */
 function present(node: Node | undefined): boolean {
-    if (!node) return false;
-    if (node.local?.body === false) return true;
-    return bodyOf(node) !== undefined;
+    return node?.local?.body === false || hasBody(node?.local) || hasBody(node?.common);
 }
 
 /** The path of every card the cache knows of, whether it has arrived or is still to be fetched. */

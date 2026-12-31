@@ -929,6 +929,30 @@ describe("Library", () => {
         expect(reopened.toSync).toBe(0);
     });
 
+    it.each(["delete", "merge"])("can %s a group with a malformed card", async (action) => {
+        await rs.flashcards.store({ "@id": "good", frontText: "pivo", backText: "beer", group: czech });
+        await rs.flashcards.store({ "@id": "other", frontText: "ahoj", backText: "hi", group: "Other" });
+        await rs.sync.handleResponse(`/flashcards/${czech}/bad`, "get", {
+            statusCode: 200,
+            revision: "r1",
+            contentType: "application/json",
+            body: "{",
+        });
+        await library.load();
+        expect(library.cardsIn(czech).map((c) => c.frontText)).toEqual(["pivo"]);
+
+        if (action === "delete") await library.removeGroup(czech);
+        else await library.renameGroup(czech, "Other");
+
+        await library.load();
+        expect(library.groupNames()).toEqual(["Other"]);
+        const other = library.cardsIn("Other").map((c) => c.frontText);
+        expect(other.sort()).toEqual(action === "delete" ? ["ahoj"] : ["ahoj", "pivo"]);
+        // A merge moves only readable cards. A deletion removes every listed document.
+        const bad = await rs.scope("/flashcards/").getFile(`${czech}/bad`, false);
+        expect(bad).toMatchObject({ data: action === "delete" ? undefined : "{" });
+    });
+
     it("doesn't delete or merge a group while some of its cards haven't arrived", async () => {
         await rs.flashcards.store({ frontText: "pivo", backText: "beer", group: "Food & drink" });
         const body = (id: string) =>

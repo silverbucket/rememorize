@@ -123,6 +123,20 @@ describe("readCards", () => {
         expect(await folderListing(rs, "missing")).toEqual({ ids: [], pending: [] });
     });
 
+    it("waits for missing bodies, not malformed JSON or a local deletion", async () => {
+        const folder = `/flashcards/${big}/`;
+        const contentType = "application/json";
+        const itemsMap = { bad: true, empty: true, deleted: true, waiting: true, missing: true };
+        await setNodes({
+            [folder]: { path: folder, common: { itemsMap } },
+            [`${folder}bad`]: { path: `${folder}bad`, local: { contentType, body: "{" } },
+            [`${folder}empty`]: { path: `${folder}empty`, common: { contentType, body: "" } },
+            [`${folder}deleted`]: { path: `${folder}deleted`, local: { body: false } },
+            [`${folder}waiting`]: listedOnly(big, "waiting"),
+        });
+        expect((await folderListing(rs, big)).pending).toEqual(["waiting", "missing"]);
+    });
+
     it("is empty before there is anything", async () => {
         expect(await readCards(rs)).toEqual({ cards: new Map(), listed: 0, names: {} });
         expect(await countListed(rs)).toBe(0);
