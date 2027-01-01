@@ -64,42 +64,61 @@ function present(node: Node | undefined): boolean {
     return bodyOf(node) !== undefined;
 }
 
-/** The path of every card the cache knows of, whether it has arrived or is still to be fetched. */
-async function groupPaths(store: NodeStore): Promise<string[]> {
-    const root = (await store.getNodes([ROOT]))[ROOT];
-    return itemsIn(root)
-        .filter((name) => name.endsWith("/") && name !== `${LOG_FOLDER}/`)
-        .map((name) => ROOT + name);
+/** Before the server refreshes a folder, local deletes are missing only from its local listing. */
+function removedFrom(folder: Node | undefined): string[] {
+    const local = folder?.local?.itemsMap;
+    return local ? Object.keys(folder?.common?.itemsMap ?? {}).filter((name) => !Object.hasOwn(local, name)) : [];
 }
 
-async function cardPaths(store: NodeStore, folders: string[]): Promise<string[]> {
-    if (folders.length === 0) return [];
-    const nodes = await store.getNodes(folders);
-    return folders.flatMap((folder) =>
-        itemsIn(nodes[folder])
-            .filter((name) => !name.endsWith("/"))
-            .map((name) => folder + name),
-    );
+/** On load, recover deletes even if the last card took the whole group out of the local listing. */
+async function cardListing(store: NodeStore, deleted?: Set<string>) {
+    const root = (await store.getNodes([ROOT]))[ROOT];
+    const paths = (names: string[]) =>
+        names.filter((name) => name.endsWith("/") && name !== `${LOG_FOLDER}/`).map((name) => ROOT + name);
+    const folders = paths(itemsIn(root));
+    const all = deleted ? [...folders, ...paths(removedFrom(root))] : folders;
+    const groups = all.length ? await store.getNodes(all) : {};
+    if (deleted) {
+        for (const folder of all) {
+            for (const id of removedFrom(groups[folder])) {
+                if (!id.endsWith("/")) deleted.add(folder.slice(ROOT.length) + id);
+            }
+        }
+    }
+    const listed = new Set<string>();
+    for (const folder of folders) {
+        const prefix = folder.slice(ROOT.length);
+        for (const id of itemsIn(groups[folder])) {
+            if (!id.endsWith("/")) listed.add(prefix + id);
+        }
+    }
+    return { folders, listed };
 }
 
 const storeOf = (rs: RSWithModules) => rs.local as unknown as NodeStore;
 
-/** How many cards the storage has, as far as this device knows: here already or still to arrive. */
-export async function countListed(rs: RSWithModules): Promise<number> {
-    const store = storeOf(rs);
-    return (await cardPaths(store, await groupPaths(store))).length;
+/**
+ * A folder refreshed before a delete is pushed lists that card again with
+ * the same flag as a new download. Use the known deletes to tell them apart
+ * without fetching every card on each progress update.
+ */
+export async function listedKeys(rs: RSWithModules, deleted?: ReadonlySet<string>): Promise<Set<string>> {
+    const { listed } = await cardListing(storeOf(rs));
+    if (deleted) for (const key of deleted) listed.delete(key);
+    return listed;
 }
 
-/**
- * Every card in the cache, by group and id as in its path, and how many
- * cards the storage lists in all (see `countListed`).
- */
-export async function readCards(
-    rs: RSWithModules,
-): Promise<{ cards: Map<string, Flashcard>; listed: number; names: Record<string, string> }> {
+/** Cards in the cache, the full listing including downloads, and local deletes awaiting sync. */
+export async function readCards(rs: RSWithModules): Promise<{
+    cards: Map<string, Flashcard>;
+    listed: Set<string>;
+    names: Record<string, string>;
+    deleted: Set<string>;
+}> {
     const store = storeOf(rs);
-    const folders = await groupPaths(store);
-    const paths = await cardPaths(store, folders);
+    const deleted = new Set<string>();
+    const { folders, listed } = await cardListing(store, deleted);
+    const paths = Array.from(listed, (key) => ROOT + key);
     const metadata = folders.map((folder) => folder + GROUP_METADATA);
     const nodes = folders.length > 0 ? await store.getNodes([...paths, ...metadata]) : {};
     const names = Object.fromEntries(
@@ -110,12 +129,17 @@ export async function readCards(
     );
     const cards = new Map<string, Flashcard>();
     for (const path of paths) {
+        const key = path.slice(ROOT.length);
+        if (nodes[path]?.local?.body === false) {
+            deleted.add(key);
+            listed.delete(key);
+            continue;
+        }
         const card = normalizeFlashcard(bodyOf(nodes[path]));
         if (!card) continue;
-        const key = path.slice(ROOT.length);
         cards.set(key, { ...card, group: key.slice(0, key.indexOf("/")) });
     }
-    return { cards, listed: paths.length, names };
+    return { cards, listed, names, deleted };
 }
 
 /** All occupied ids, including downloads, without reading each card's contents. */

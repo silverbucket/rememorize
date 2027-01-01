@@ -866,7 +866,14 @@ describe("Library", () => {
         });
     const arrive = (group: string, id: string, frontText: string) =>
         syncCard(group, id, { "@id": id, "@type": "flashcard", frontText, backText: frontText, group });
-    const emit = (name: string) => (rs as unknown as { _emit(n: string): void })._emit(name);
+    const emit = (name: string, result?: { completed: boolean }) =>
+        (rs as unknown as { _emit(n: string, result?: unknown): void })._emit(name, result);
+
+    const recount = () => {
+        const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2000);
+        emit("sync-req-done");
+        now.mockRestore();
+    };
 
     it("keeps a card that arrives by sync while the cache is being read", async () => {
         await rs.flashcards.store({ frontText: "pivo", backText: "beer", group: czech });
@@ -888,6 +895,154 @@ describe("Library", () => {
         expect(library.listed).toBe(3);
         emit("sync-done");
         expect(library.toSync).toBe(0);
+    });
+
+    it("keeps a deleted card out of sync progress when the server lists it again", async () => {
+        const path = `/flashcards/${czech}/`;
+        const card = (id: string) => ({
+            path: path + id,
+            common: {
+                revision: id,
+                contentType: "application/json",
+                body: { "@id": id, "@type": "flashcard", frontText: id, backText: id, group: czech },
+            },
+        });
+        await rs.local.setNodes({
+            "/flashcards/": { path: "/flashcards/", common: { itemsMap: { [`${czech}/`]: true } } },
+            [path]: { path, common: { itemsMap: { a: true, b: true } } },
+            [`${path}a`]: card("a"),
+            [`${path}b`]: card("b"),
+        });
+        await library.load();
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(2);
+        // Keep the delete queued for upload, just as on a connected device.
+        vi.spyOn(rs.flashcards, "remove").mockImplementationOnce(async (folder, id) => {
+            await rs.local.delete(`/flashcards/${folder}/${id}`, true);
+        });
+        const removed = library.find(czech, "a");
+        if (!removed) throw new Error("Expected the synced card");
+        await library.remove(removed);
+        expect(library.listed).toBe(1);
+        expect(library.toSync).toBe(0);
+        // Both the old card and the two new ones are marked false in the folder.
+        await rs.sync.handleResponse(path, "get", {
+            statusCode: 200,
+            revision: "r2",
+            body: { a: { ETag: "a" }, b: { ETag: "b" }, c: { ETag: "c" }, d: { ETag: "d" } },
+        });
+        const recountFolders = async () => {
+            const reads = vi.spyOn(rs.local, "getNodes");
+            recount();
+            await expect.poll(() => reads.mock.calls.flat()).toEqual([["/flashcards/"], [path]]);
+            reads.mockRestore();
+        };
+        await recountFolders();
+        expect(library.listed).toBe(3);
+        expect(library.toSync).toBe(2);
+        // A successful DELETE clears the document before it clears the folder entry.
+        vi.spyOn(rs.remote, "delete").mockResolvedValueOnce({ statusCode: 204 });
+        const removedPath = `${path}a`;
+        const task = await rs.sync.doTask(removedPath);
+        await rs.sync.handleResponse(task.path, task.action, await task.promise);
+        expect((await rs.local.getNodes([removedPath]))[removedPath]).toBeUndefined();
+        await recountFolders();
+        expect(library.listed).toBe(3);
+        await library.save(removed);
+        await recountFolders();
+        expect(library.cardsIn(czech)).toHaveLength(2);
+        expect(library.toSync).toBe(2);
+        emit("sync-done");
+    });
+
+    it("counts each edit once if a recount runs during a save or midway through a group delete", async () => {
+        await library.save({ frontText: "pivo", backText: "beer", group: czech });
+        await rs.flashcards.store({ frontText: "pes", backText: "dog", group: "Pending" });
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(2);
+        const store = rs.flashcards.store.bind(rs.flashcards);
+        vi.spyOn(rs.flashcards, "store").mockImplementationOnce(async (...args) => {
+            const saved = await store(...args);
+            recount();
+            await expect.poll(() => library.listed).toBe(3);
+            return saved;
+        });
+        await library.save({ frontText: "voda", backText: "water", group: czech });
+        expect(library.toSync).toBe(1);
+        const remove = rs.flashcards.remove.bind(rs.flashcards);
+        vi.spyOn(rs.flashcards, "remove").mockImplementationOnce(async (folder, id) => {
+            await remove(folder, id);
+            recount();
+            await expect.poll(() => library.listed).toBe(2);
+        });
+        await library.removeGroup(czech);
+        expect(library.cards).toHaveLength(0);
+        expect(library.toSync).toBe(1);
+        emit("sync-done");
+    });
+
+    it("keeps a card saved after a recount read its folder", async () => {
+        await library.save({ frontText: "pivo", backText: "beer", group: czech });
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(1);
+        await rs.flashcards.store({ frontText: "pes", backText: "dog", group: "Pending" });
+        const read = rs.local.getNodes.bind(rs.local);
+        vi.spyOn(rs.local, "getNodes").mockImplementation(async (paths) => {
+            const nodes = await read(paths);
+            if (paths.includes("/flashcards/Pending/")) {
+                await library.save({ frontText: "voda", backText: "water", group: czech });
+            }
+            return nodes;
+        });
+        recount();
+        await expect.poll(() => library.listed).toBe(3);
+        expect(library.toSync).toBe(1);
+        emit("sync-done");
+    });
+
+    it("keeps a delete out of progress when a reload finishes with an older listing", async () => {
+        const card = await library.save({ frontText: "pivo", backText: "beer", group: czech });
+        await library.save({ frontText: "voda", backText: "water", group: czech });
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(2);
+        const read = rs.local.getNodes.bind(rs.local);
+        vi.spyOn(rs.local, "getNodes").mockImplementation(async (paths) => {
+            const nodes = await read(paths);
+            if (paths.some((path) => path.endsWith("/.group/metadata"))) await library.remove(card);
+            return nodes;
+        });
+        await library.load();
+        expect(library.cards).toHaveLength(1);
+        expect(library.toSync).toBe(0);
+        emit("sync-done");
+    });
+
+    it("remembers only the old path of a moved card through a sync retry", async () => {
+        const card = await rs.flashcards.store({ "@id": "move", frontText: "pivo", backText: "beer", group: czech });
+        await rs.flashcards.store({ "@id": "stay", frontText: "pes", backText: "dog", group: czech });
+        await rs.flashcards.store({ "@id": "water", frontText: "voda", backText: "water", group: "Drinks" });
+        await library.load();
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(3);
+        await library.moveCards([card], "Drinks");
+        expect(library.listed).toBe(3);
+        const path = `/flashcards/${czech}/`;
+        await rs.local.setNodes({
+            [path]: { path, local: { itemsMap: { move: false, stay: true, pending: false } } },
+        });
+        emit("sync-done", { completed: false });
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(4);
+        expect(library.toSync).toBe(1);
+        emit("sync-done", { completed: true });
+        // In a later sync the same path can be a new card from another device.
+        await rs.local.setNodes({
+            [path]: { path, common: { itemsMap: { move: true, stay: true, pending: true } } },
+        });
+        emit("sync-started");
+        await expect.poll(() => library.listed).toBe(5);
+        expect(library.toSync).toBe(2);
+        emit("sync-done");
     });
 
     it("shows a partly synced group after a reload, and how much is left, when the cache's listing leaves it out", async () => {
