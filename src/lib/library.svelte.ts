@@ -20,7 +20,7 @@ import {
     SETTINGS_PATH,
     type Settings,
 } from "remotestorage-module-flashcards";
-import { countListed, folderListing, GROUP_METADATA, groupNameOf, listedCardIds, readCards } from "./cache";
+import { folderListing, GROUP_METADATA, groupNameOf, listedCardIds, listedKeys, readCards } from "./cache";
 import { defaultQuietFrom } from "./reminders";
 import type { RSWithModules } from "./rs";
 import { dueItems, type Grade, isNew, type ReviewItem, rate, startedBefore, startedOn, stateOf } from "./scheduler";
@@ -88,7 +88,11 @@ export class Library {
      * removed). The load lays them over what it read, which can be older.
      */
     #changedWhileLoading: Map<string, Flashcard | undefined> | undefined;
-    #counting = false;
+    /** Only during sync: the last listing, and changes to replay over a recount in progress. */
+    #listing: Set<string> | undefined;
+    #counting: Map<string, Flashcard | undefined> | undefined;
+    /** Storage keys deleted here since the last successful sync. */
+    #deleted = new Set<string>();
     /**
      * Cards that arrived by sync and aren't shown yet. While a sync runs they
      * are shown a few times a second, not one at a time: each change copies
@@ -303,8 +307,9 @@ export class Library {
         rs.on("disconnected", () => {
             this.status = "local";
             this.userAddress = "";
-            this.syncing = false;
+            this.#endSync();
             this.listed = 0;
+            this.#deleted.clear();
             clearTimeout(this.#arrivingTimer);
             this.#arrivingTimer = undefined;
             this.#arriving.clear();
@@ -338,9 +343,10 @@ export class Library {
         rs.on("sync-req-done", () => {
             if (Date.now() - this.#countedAt > 1000) void this.#countListed();
         });
-        rs.on("sync-done", () => {
+        rs.on("sync-done", (result) => {
             this.#showArrived();
-            this.syncing = false;
+            this.#endSync();
+            if ((result as { completed?: boolean } | undefined)?.completed !== false) this.#deleted.clear();
             // An older version's limit may only just have arrived; both folders have synced by now.
             void this.#migrateSettings().catch(() => {});
         });
@@ -366,7 +372,7 @@ export class Library {
         this.#changedNamesWhileLoading = changedNames;
         try {
             // Not `flashcards.getAll()`: it goes by the cache's listings, which can leave a whole group out (see cache.ts).
-            const [{ cards, listed, names }, settings, log] = await Promise.all([
+            const [{ cards, listed, names, deleted }, settings, log] = await Promise.all([
                 readCards(this.#rs),
                 this.#app.getObject(SETTINGS_FILE, false),
                 this.#rs.flashcards.getReviewLog(false),
@@ -378,7 +384,12 @@ export class Library {
             for (const entry of log) days[logDay(entry)] = [...(days[logDay(entry)] ?? []), entry];
             this.#log = days;
             const next: Record<string, Flashcard> = Object.fromEntries(cards);
-            this.listed = listed;
+            for (const key of deleted) if (!changed.has(key)) this.#deleted.add(key);
+            for (const key of this.#deleted) {
+                if (cards.has(key) && !changed.has(key)) this.#deleted.delete(key);
+                else listed.delete(key);
+            }
+            this.#useListing(listed, changed);
             // Cards that sync or this tab changed while the cache was being read.
             for (const [key, card] of changed) {
                 if (card) next[key] = card;
@@ -894,13 +905,9 @@ export class Library {
         }
         if (id.includes("/")) return;
         const card = event.newValue === undefined ? undefined : normalizeFlashcard(event.newValue);
-        const change: [string, Flashcard | undefined] = [keyOf(group, id), card && { ...card, group }];
-        if (!this.syncing) {
-            this.#changeCards([change]);
-            return;
-        }
-        this.#arriving.set(...change);
-        this.#arrivingTimer ??= setTimeout(() => this.#showArrived(), 250);
+        this.#arriving.set(keyOf(group, id), card && { ...card, group });
+        if (!this.syncing) this.#showArrived();
+        else this.#arrivingTimer ??= setTimeout(() => this.#showArrived(), 250);
     }
 
     /** Show the cards held back from a sync now: before anything that reads the cards to change them. */
@@ -912,15 +919,25 @@ export class Library {
     #changeCards(changes: [string, Flashcard | undefined][]): void {
         clearTimeout(this.#arrivingTimer);
         this.#arrivingTimer = undefined;
-        const all = [...this.#arriving, ...changes];
-        this.#arriving.clear();
-        if (all.length === 0) return;
+        if (!this.#arriving.size && !changes.length) return;
         const next = { ...this.#cards };
-        for (const [key, card] of all) {
-            if (card) next[key] = card;
-            else delete next[key];
+        const apply = (key: string, card: Flashcard | undefined, local: boolean) => {
+            if (card) {
+                this.#listing?.add(key);
+                next[key] = card;
+                this.#deleted.delete(key);
+            } else {
+                this.#listing?.delete(key);
+                delete next[key];
+                if (local && (this.syncing || this.#rs.remote?.connected)) this.#deleted.add(key);
+            }
             this.#changedWhileLoading?.set(key, card);
-        }
+            this.#counting?.set(key, card);
+        };
+        for (const [key, card] of this.#arriving) apply(key, card, false);
+        this.#arriving.clear();
+        for (const [key, card] of changes) apply(key, card, true);
+        if (this.#listing) this.listed = this.#listing.size;
         this.#cards = next;
     }
 
@@ -938,17 +955,37 @@ export class Library {
         return ids;
     }
 
+    #endSync(): void {
+        this.syncing = false;
+        this.#listing = undefined;
+        this.#counting = undefined;
+    }
+
+    /** A listing taken halfway through a move or group delete may already include some of the changes. */
+    #useListing(listed: Set<string>, changed: Map<string, Flashcard | undefined>): void {
+        for (const [key, card] of changed) {
+            if (card) listed.add(key);
+            else listed.delete(key);
+        }
+        if (this.syncing) this.#listing = listed;
+        this.listed = listed.size;
+    }
+
     /** Count the cards the storage lists, as far as the cache knows. */
     async #countListed(): Promise<void> {
         if (this.#counting) return;
-        this.#counting = true;
+        const changed = new Map<string, Flashcard | undefined>();
+        this.#counting = changed;
         try {
-            this.listed = await countListed(this.#rs);
+            const listed = await listedKeys(this.#rs, this.#deleted);
+            if (this.#counting === changed) this.#useListing(listed, changed);
         } catch {
             // Only a progress count: the next sync request tries again.
         } finally {
-            this.#counting = false;
-            this.#countedAt = Date.now();
+            if (this.#counting === changed) {
+                this.#counting = undefined;
+                this.#countedAt = Date.now();
+            }
         }
     }
 
@@ -966,7 +1003,7 @@ export class Library {
         }
         if (name === "SyncError") {
             // Usually transient (offline, server hiccup); sync retries on its own.
-            this.syncing = false;
+            this.#endSync();
             return;
         }
         if (this.status === "connecting") this.status = "local";
